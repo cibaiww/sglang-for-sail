@@ -16,6 +16,7 @@ import msgspec
 import torch
 import torch.nn.functional as F
 
+from sglang.kernels.ops.attention.qsa.prefill_slots import resolve_qsa_physical_slots
 from sglang.kernels.ops.elementwise.elementwise import fused_sigmoid_mul
 from sglang.srt.environ import envs
 from sglang.srt.layers.attention.base_attn_backend import AttentionBackend
@@ -1823,6 +1824,7 @@ class QwenSparseAttnBackend(AttentionBackend):
         *,
         row_to_batch: Optional[torch.Tensor] = None,
         num_splits: int = 0,
+        use_fused_slot_mapping: bool = False,
     ) -> torch.Tensor:
         """SAIL FA3 QSA: the per-row top-k table is passed as page_table.
 
@@ -1856,9 +1858,15 @@ class QwenSparseAttnBackend(AttentionBackend):
                 num_splits=0,
             ).reshape(rows, -1)
         # Logical token indices -> physical pool slots, one row per query row.
-        # Eager metadata owns the slot table; graph replay owns a persistent
-        # request-pool mapping instead. Reuse both paths' row-length mask.
-        slots = self._logical_to_physical(topk_indices, metadata).contiguous()
+        if use_fused_slot_mapping:
+            slots = resolve_qsa_physical_slots(
+                topk_indices,
+                metadata.sequence_lengths,
+                metadata.token_to_batch_idx,
+                metadata.token_slot_table,
+            )
+        else:
+            slots = self._logical_to_physical(topk_indices, metadata).contiguous()
         total_slots, num_kv_heads, head_dim = k_buffer.shape
         output = flash_attn_with_kvcache(
             q=q.contiguous(),
@@ -2027,6 +2035,15 @@ class QwenSparseAttnBackend(AttentionBackend):
                     topk_indices,
                     cu_seqlens_q,
                     max(extend_lens, default=1),
+                    use_fused_slot_mapping=(
+                        envs.SGLANG_SAIL_QSA_FA3_FUSED_SLOTS.get()
+                        and forward_batch.forward_mode == ForwardMode.EXTEND
+                        and getattr(forward_batch, "_original_forward_mode", None)
+                        is None
+                        and not metadata.is_cuda_graph
+                        and topk_indices.is_cuda
+                        and metadata.token_slot_table.shape[1] > 0
+                    ),
                 )
                 return self._pad_extend_output(output, num_output_rows)
         if not any(prefix_lens) and fp4_kv is None:
