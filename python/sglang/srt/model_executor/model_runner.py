@@ -2531,7 +2531,6 @@ class ModelRunner:
                 )
 
             # Replay cuda graph if applicable
-            self.nvtx_profiler.before_forward()
             if can_run_graph:
                 with self.nvtx_profiler.range("decode_cudagraph"):
                     ret = self.decode_cuda_graph_runner.execute(
