@@ -407,6 +407,9 @@ class TestNvtxBatchIteration(CustomTestCase):
         self.assertEqual(self.sdk.stack, ["[prof_range]: iter 0"])
 
     def test_benchmark_counts_once_per_extend_and_decode(self):
+        from sglang.test.test_utils import maybe_stub_sgl_kernel
+
+        maybe_stub_sgl_kernel()
         from sglang.benchmark import model_batch
 
         runner = MagicMock(nvtx_profiler=self.profiler)
