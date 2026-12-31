@@ -4,6 +4,7 @@ import json
 import math
 import os
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
@@ -18,6 +19,7 @@ from sglang.srt.layers.attention.qwen_sparse_attn_backend import (
     QwenSparseAttnBackend,
     QwenSparseAttnMetadata,
 )
+from sglang.srt.model_executor.runner_utils.prefill_graph import prefill_graph_scope
 from sglang.srt.utils.device import get_device_sm, is_sail
 from sglang.test.ci.ci_register import register_ppu_ci
 
@@ -364,6 +366,8 @@ def test_fa3_graph_replay_refreshes_physical_slots(batch, monkeypatch):
         pytest.param("chunk", "1", id="prefill-last-token"),
         pytest.param("mixed", "1", id="mixed-reference"),
         pytest.param("pseudo", "1", id="dp-pseudo-extend-reference"),
+        pytest.param("replay", "1", id="breakable-mixed-replay-reference"),
+        pytest.param("capture", "1", id="full-prefill-capture-reference"),
     ],
 )
 @pytest.mark.parametrize("heads", [4, 6])
@@ -432,11 +436,21 @@ def test_fa3_sparse_matches_reference(mode, fused_slots, heads, monkeypatch):
             monkeypatch.delenv("SGLANG_SAIL_QSA_FA3_FUSED_SLOTS", raising=False)
         else:
             monkeypatch.setenv("SGLANG_SAIL_QSA_FA3_FUSED_SLOTS", fused_slots)
-        with patch.object(
-            backend_module,
-            "resolve_qsa_physical_slots",
-            wraps=backend_module.resolve_qsa_physical_slots,
-        ) as mapper:
+        # Both cases reach attention as EXTEND with is_cuda_graph=False.
+        # MIXED is normalized before the breakable replay calls this backend.
+        scope = nullcontext()
+        if mode == "replay":
+            scope = prefill_graph_scope(full_graph=False, raw_num_tokens=rows)
+        elif mode == "capture":
+            scope = prefill_graph_scope(full_graph=True)
+        with (
+            scope,
+            patch.object(
+                backend_module,
+                "resolve_qsa_physical_slots",
+                wraps=backend_module.resolve_qsa_physical_slots,
+            ) as mapper,
+        ):
             actual = backend.forward_extend(
                 q, k, v, layer, batch, save_kv_cache=False, topk_indices=indices
             )

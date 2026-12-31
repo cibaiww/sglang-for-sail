@@ -3,6 +3,7 @@
 import pytest
 import torch
 
+from sglang.kernels import select_kernel
 from sglang.kernels.ops.attention.qsa.prefill_slots import resolve_qsa_physical_slots
 from sglang.srt.layers.attention.qwen_sparse_attn_backend import (
     QwenSparseAttnBackend,
@@ -19,7 +20,8 @@ requires_890p = pytest.mark.skipif(
 
 
 def test_qsa_prefill_fused_slot_mapping_checks_shapes():
-    resolve = resolve_qsa_physical_slots
+    resolve = select_kernel("attention.resolve_qsa_physical_slots").load()
+    assert resolve is resolve_qsa_physical_slots
     indices = torch.zeros(2, 3, dtype=torch.int32)
     lengths = torch.tensor([3], dtype=torch.int32)
     ids = torch.zeros(2, dtype=torch.int32)
@@ -48,6 +50,9 @@ def test_qsa_prefill_fused_slot_mapping_matches_reference(strided):
         table = table.T.contiguous().T
     lengths = torch.tensor([2, 2051, 0], dtype=torch.int64, device=device)
     sequence_ids = torch.tensor([1, 0, 2, 1], dtype=torch.int32, device=device)
+    if strided:
+        lengths = lengths.repeat_interleave(2)[::2]
+        sequence_ids = sequence_ids.repeat_interleave(3)[::3]
     metadata = QwenSparseAttnMetadata(
         sequence_lengths=lengths,
         token_to_batch_idx=sequence_ids,
@@ -58,6 +63,16 @@ def test_qsa_prefill_fused_slot_mapping_matches_reference(strided):
     actual = resolve_qsa_physical_slots(indices, lengths, sequence_ids, table)
     assert actual.dtype == torch.int32 and actual.is_contiguous()
     assert torch.equal(actual, expected)
+
+
+@requires_890p
+def test_qsa_prefill_slots_mask_invalid_sequence_ids():
+    indices = torch.arange(4, device="cuda").expand(3, -1)
+    lengths = torch.tensor([3], dtype=torch.int32, device="cuda")
+    ids = torch.tensor([-1, 0, 1], dtype=torch.int64, device="cuda")
+    table = torch.tensor([[-1, 7]], dtype=torch.int64, device="cuda")
+    slots = resolve_qsa_physical_slots(indices, lengths, ids, table)
+    assert slots.tolist() == [[-1] * 4, [-1, 7, 7, -1], [-1] * 4]
 
 
 @requires_890p
@@ -90,3 +105,7 @@ def test_qsa_fused_slots_long_prefill_matches_reference():
     actual = resolve_qsa_physical_slots(indices, lengths, sequence_ids, table)
     assert actual.dtype == torch.int32 and actual.is_contiguous()
     assert torch.equal(actual, expected)
+
+
+if __name__ == "__main__":
+    raise SystemExit(pytest.main([__file__, "-v"]))

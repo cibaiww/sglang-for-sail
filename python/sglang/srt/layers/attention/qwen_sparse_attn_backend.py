@@ -68,6 +68,9 @@ from sglang.srt.mem_cache.memory_pool import HybridLinearKVPool, MHATokenToKVPoo
 from sglang.srt.mem_cache.page_interleave_pool import PageInterleaveKVPoolMixin
 from sglang.srt.mem_cache.qsa_kv_pool import QSATokenToKVPool
 from sglang.srt.model_executor.forward_mode import ForwardMode
+from sglang.srt.model_executor.runner_utils.prefill_graph import (
+    is_in_prefill_graph_scope,
+)
 from sglang.srt.runtime_context import get_spec, get_stream
 from sglang.srt.utils import is_hip, is_npu, is_sm100_supported, is_sm120
 from sglang.srt.utils.device import is_gfx95_supported, is_sail
@@ -2041,6 +2044,9 @@ class QwenSparseAttnBackend(AttentionBackend):
                         and getattr(forward_batch, "_original_forward_mode", None)
                         is None
                         and not metadata.is_cuda_graph
+                        # Breakable replay uses eager metadata even for MIXED
+                        # batches relabeled as EXTEND by the prefill runner.
+                        and not is_in_prefill_graph_scope()
                         and topk_indices.is_cuda
                         and metadata.token_slot_table.shape[1] > 0
                     ),

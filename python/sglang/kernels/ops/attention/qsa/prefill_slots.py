@@ -5,7 +5,18 @@ import triton
 import triton.language as tl
 
 
-@triton.jit
+@triton.jit(
+    do_not_specialize=[
+        "num_sequences",
+        "table_width",
+        "table_row_stride",
+        "table_col_stride",
+        "index_row_stride",
+        "index_col_stride",
+        "length_stride",
+        "sequence_id_stride",
+    ]
+)
 def _resolve_qsa_physical_slots_kernel(
     logical_indices,
     sequence_lengths,
@@ -16,10 +27,10 @@ def _resolve_qsa_physical_slots_kernel(
     table_width,
     table_row_stride,
     table_col_stride,
-    index_row_stride: tl.constexpr,
-    index_col_stride: tl.constexpr,
-    length_stride: tl.constexpr,
-    sequence_id_stride: tl.constexpr,
+    index_row_stride,
+    index_col_stride,
+    length_stride,
+    sequence_id_stride,
     WIDTH: tl.constexpr,
     BLOCK: tl.constexpr,
 ):
@@ -55,10 +66,13 @@ def resolve_qsa_physical_slots(
 ) -> torch.Tensor:
     """Return contiguous int32 slots in the original [rows, top_k] order.
 
-    The strided integer tensors share a device. Each query row has a
-    sequence ID indexing both lengths [batch] and slots [batch, capacity].
-    Logical indices outside [0, length) map to -1. Clamp valid indices to
-    the last column if the slot table is shorter than the sequence.
+    Inputs are strided int32 or int64 tensors on the same device. Each
+    sequence_ids[rows] entry selects a sequence_lengths[batch] value and
+    a slot_table[batch, capacity] row. Lengths and physical slots must fit
+    in int32. Invalid sequence IDs or logical_indices[rows, top_k] outside
+    [0, length) map to -1. Clamp valid indices to the last column if the
+    table is shorter than the sequence. Keep duplicates and negative
+    physical slots in place.
 
     Paged QSA compacts slots in _prepare_qsa. CP prefill uses a separate
     lookup for packed KV extraction without this per-sequence length mask.
